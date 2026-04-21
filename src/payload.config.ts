@@ -7,6 +7,7 @@ import sharp from 'sharp'
 
 import { Users } from './collections/Users'
 import { Media } from './collections/Media'
+import { Dummy } from './collections/Dummy'
 
 const filename = fileURLToPath(import.meta.url)
 const dirname = path.dirname(filename)
@@ -18,7 +19,7 @@ export default buildConfig({
       baseDir: path.resolve(dirname),
     },
   },
-  collections: [Users, Media],
+  collections: [Users, Media, Dummy],
   editor: lexicalEditor(),
   secret: process.env.PAYLOAD_SECRET || '',
   typescript: {
@@ -31,4 +32,30 @@ export default buildConfig({
   }),
   sharp,
   plugins: [],
+  onInit: async (payload) => {
+    const existing = await payload.find({
+      collection: 'users',
+      where: { email: { equals: 'admin@dummy.com' } },
+      limit: 1,
+    })
+
+    if (existing.totalDocs > 0) return
+
+    await payload.create({
+      collection: 'users',
+      data: {
+        email: 'admin@dummy.com',
+        password: 'password',
+      },
+    })
+
+    for (let i = 0; i < 3; i++) {
+      await payload.create({
+        collection: 'dummy',
+        data: { checked: false },
+      })
+    }
+
+    payload.logger.info('Seed data created: admin user + 3 Dummy records')
+  },
 })

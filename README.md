@@ -1,67 +1,80 @@
-# Payload Blank Template
+# Bug Repro: `@payloadcms/db-postgres` — concurrent `client.query()` during batch update
 
-This template comes configured with the bare minimum to get started on anything you need.
+Reproduces a deprecation warning triggered by Payload's postgres adapter when batch-updating collection records via the admin UI.
 
-## Quick start
+## The bug
 
-This template can be deployed directly from our Cloud hosting and it will setup MongoDB and cloud S3 object storage for media.
+When batch-editing records in the Payload admin, `@payloadcms/db-postgres` calls `client.query()` on a `pg` client that is already executing a query. This triggers the following warning:
 
-## Quick Start - local setup
+```
+DeprecationWarning: Calling client.query() when the client is already executing a query
+is deprecated and will be removed in pg@9.0. Use async/await or an external async flow
+control mechanism instead.
+```
 
-To spin up this template locally, follow these steps:
+This warning is currently masked in Payload's own project templates via `NODE_OPTIONS=--no-deprecation` in the default `dev` and `start` scripts. When that flag is removed (as in any real production deployment that doesn't carry it forward), the warning surfaces.
 
-### Clone
+In `pg@9.0` this will stop warning and start throwing, breaking batch updates entirely.
 
-After you click the `Deploy` button above, you'll want to have standalone copy of this repo on your machine. If you've already cloned this repo, skip to [Development](#development).
+## Steps to reproduce
 
-### Development
+### 1. Start the database
 
-1. First [clone the repo](#clone) if you have not done so already
-2. `cd my-project && cp .env.example .env` to copy the example environment variables. You'll need to add the `MONGODB_URL` from your Cloud project to your `.env` if you want to use S3 storage and the MongoDB database that was created for you.
+```bash
+docker compose up -d
+```
 
-3. `pnpm install && pnpm dev` to install dependencies and start the dev server
-4. open `http://localhost:3000` to open the app in your browser
+### 2. Install dependencies and start the dev server
 
-That's it! Changes made in `./src` will be reflected in your app. Follow the on-screen instructions to login and create your first admin user. Then check out [Production](#production) once you're ready to build and serve your app, and [Deployment](#deployment) when you're ready to go live.
+```bash
+pnpm install && pnpm dev
+```
 
-#### Docker (Optional)
+On first run, `onInit` seeds the database with:
+- Admin user: `admin@dummy.com` / `password`
+- 3 `Dummy` records with `checked: false`
 
-If you prefer to use Docker for local development instead of a local MongoDB instance, the provided docker-compose.yml file can be used.
+### 3. Build for production
 
-To do so, follow these steps:
+```bash
+pnpm build
+```
 
-- Modify the `MONGODB_URL` in your `.env` file to `mongodb://127.0.0.1/<dbname>`
-- Modify the `docker-compose.yml` file's `MONGODB_URL` to match the above `<dbname>`
-- Run `docker-compose up` to start the database, optionally pass `-d` to run in the background.
+### 4. Start without deprecation suppression
 
-## How it works
+```bash
+node --trace-deprecation node_modules/next/dist/bin/next start
+```
 
-The Payload config is tailored specifically to the needs of most websites. It is pre-configured in the following ways:
+> Note: the default `pnpm start` script passes `NODE_OPTIONS=--no-deprecation`, which masks the warning. The `--trace-deprecation` flag surfaces it with a full stack trace.
 
-### Collections
+### 5. Trigger the bug
 
-See the [Collections](https://payloadcms.com/docs/configuration/collections) docs for details on how to extend this functionality.
+1. Open `http://localhost:3000/admin` and log in as `admin@dummy.com` / `password`
+2. Navigate to the **Dummy** collection
+3. Select all 3 records using the checkbox in the list header
+4. Click **Edit** in the bulk action toolbar
+5. Set `checked` to `true` and click **Save**
 
-- #### Users (Authentication)
+### 6. Observe the warning in the terminal
 
-  Users are auth-enabled collections that have access to the admin panel.
+```
+DeprecationWarning: Calling client.query() when the client is already executing a query
+is deprecated and will be removed in pg@9.0. Use async/await or an external async flow
+control mechanism instead.
+    at Client.query (.../node_modules/pg/lib/client.js:691:7)
+    at .next/server/chunks/ssr/....js (o.queryWithCache)
+    at .next/server/chunks/ssr/....js (Object.startActiveSpan)
+    at .next/server/chunks/ssr/....js (o.execute)
+    at Object.startActiveSpan
+```
 
-  For additional help, see the official [Auth Example](https://github.com/payloadcms/payload/tree/main/examples/auth) or the [Authentication](https://payloadcms.com/docs/authentication/overview#authentication-overview) docs.
+The trace originates in Drizzle's `queryWithCache` → `execute`, called via OpenTelemetry's `startActiveSpan`, ultimately issuing a second `pg` `Client.query()` call while the client is already mid-query.
 
-- #### Media
+## Environment
 
-  This is the uploads enabled collection. It features pre-configured sizes, focal point and manual resizing to help you manage your pictures.
-
-### Docker
-
-Alternatively, you can use [Docker](https://www.docker.com) to spin up this template locally. To do so, follow these steps:
-
-1. Follow [steps 1 and 2 from above](#development), the docker-compose file will automatically use the `.env` file in your project root
-1. Next run `docker-compose up`
-1. Follow [steps 4 and 5 from above](#development) to login and create your first admin user
-
-That's it! The Docker instance will help you get up and running quickly while also standardizing the development environment across your teams.
-
-## Questions
-
-If you have any issues or questions, reach out to us on [Discord](https://discord.com/invite/payload) or start a [GitHub discussion](https://github.com/payloadcms/payload/discussions).
+- `payload`: 3.83.0
+- `@payloadcms/db-postgres`: 3.83.0
+- `pg`: 8.x (via `@payloadcms/db-postgres`)
+- `next`: 16.2.3
+- Node.js: 20.x
